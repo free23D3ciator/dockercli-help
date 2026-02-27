@@ -1,0 +1,174 @@
+version: "3.7"  # Nâng version để hỗ trợ Docker Swarm tốt hơn
+
+services:
+  rng:
+    build: rng
+    ports:
+      - "8001:80"
+    container_name: rng
+    networks:
+      - mynet
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  hasher:
+    build: hasher
+    ports:
+      - "8002:80"
+    container_name: hasher
+    networks:
+      - mynet
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  webui:
+    build: webui
+    ports:
+      - "8000:80"
+    volumes:
+      - "./webui/files/:/files/"
+    container_name: webui
+    networks:
+      - mynet
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  redis:
+    image: redis
+    container_name: redis
+    networks:
+      - mynet
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  worker:
+    build: worker
+    networks:
+      - mynet
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Thêm service ELK
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+    ports:
+      - 9200:9200
+    networks:
+      - mynet
+      - loggingnet  # Thêm mạng loggingnet theo sơ đồ
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9200"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.11.0
+    container_name: logstash
+    deploy:
+      mode: replicated
+      replicas: 1
+    ports:
+      - 5044:5044
+    networks:
+      - mynet
+      - loggingnet  # Thêm mạng loggingnet theo sơ đồ
+    volumes:
+      - ./logstash.conf:/usr/share/logstash/pipeline/logstash.conf
+    environment:
+      LS_JAVA_OPTS: "-Xmx256m -Xms256m"
+    depends_on:
+      - elasticsearch
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9600"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.11.0
+    container_name: kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    deploy:
+      mode: replicated
+      replicas: 1
+    ports:
+      - 5601:5601
+    networks:
+      - mynet
+      - loggingnet  # Thêm mạng loggingnet theo sơ đồ
+    depends_on:
+      - elasticsearch
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5601"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Thêm Filebeat để thu thập log từ các container
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.11.0
+    container_name: filebeat
+    user: root  # Cần quyền root để truy cập log của container
+    volumes:
+      - ./filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - mynet
+      - loggingnet  # Thêm mạng loggingnet theo sơ đồ
+    depends_on:
+      - logstash
+    deploy:
+      mode: global  # Chạy trên tất cả các node để thu thập log
+    command: filebeat -e -strict.perms=false
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - KIBANA_HOST=http://kibana:5601
+
+networks:
+  mynet:
+    name: bigdatanet
+    driver: overlay  # Đổi từ bridge sang overlay để hỗ trợ Docker Swarm
+    attachable: true
+  loggingnet:  # Thêm mạng loggingnet theo sơ đồ
+    name: loggingnet
+    driver: overlay
+    attachable: true
+
+volumes:
+  es-data:
+    driver: local

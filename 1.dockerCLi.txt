@@ -1,0 +1,405 @@
+Dự án hiện tại là "dockercoins" với các thành phần:
+rng: Dịch vụ tạo số ngẫu nhiên (Flask)
+hasher: Dịch vụ băm dữ liệu (Flask)
+worker: Kết nối rng và hasher, lưu kết quả vào Redis
+webui: Giao diện web hiển thị thông tin từ Redis
+redis: Cơ sở dữ liệu
+2.1. Cấu hình Docker Swarm cho ứng dụng hiện có
+Điều chỉnh ứng dụng hiện có để chạy trên Docker Swarm:
+# Sửa docker compose.yml để thêm các cấu hình Swarm
+cat > d:\Bigdata\CK\doanck\orchestration workshop mrnam\dockercoins\docker compose swarm.yml << 'EOL'
+version: "3.8"
+ 
+services:
+  rng:
+	build: rng
+	image: ${REGISTRY 127.0.0.1:5000}/dockercoins_rng:v1
+	ports:
+  	  "8001:80"
+	deploy:
+  	replicas: 3
+  	update_config:
+    	parallelism: 1
+    	delay: 10s
+  	restart_policy:
+    	condition: on failure
+	networks:
+  	  mynet
+ 
+  hasher:
+	build: hasher
+	image: ${REGISTRY 127.0.0.1:5000}/dockercoins_hasher:v1
+	ports:
+  	  "8002:80"
+	deploy:
+  	replicas: 3
+  	update_config:
+    	parallelism: 1
+    	delay: 10s
+  	restart_policy:
+    	condition: on failure
+	networks:
+  	  mynet
+ 
+  webui:
+	build: webui
+	image: ${REGISTRY 127.0.0.1:5000}/dockercoins_webui:v1
+	ports:
+  	  "8000:80"
+	volumes:
+  	  "./webui/files/:/files/"
+	deploy:
+  	replicas: 1
+  	placement:
+    	constraints:
+      	  node.role == manager
+	networks:
+  	  mynet
+ 
+  redis:
+	image: redis:alpine
+	deploy:
+  	replicas: 1
+  	placement:
+    	constraints:
+      	  node.role == manager
+	networks:
+  	  mynet
+ 
+  worker:
+	build: worker
+	image: ${REGISTRY 127.0.0.1:5000}/dockercoins_worker:v1
+	deploy:
+  	replicas: 5
+  	restart_policy:
+    	condition: on failure
+	networks:
+  	  mynet
+ 
+networks:
+  mynet:
+	driver: overlay
+EOL
+2.2. Thêm cấu hình giám sát (Prometheus, Grafana và InfluxDB)
+Tạo một file docker compose riêng cho hệ thống giám sát:
+mkdir  p d:\Bigdata\CK\doanck\orchestration workshop mrnam\monitoring
+ 
+cat > d:\Bigdata\CK\doanck\orchestration workshop mrnam\monitoring\docker compose.yml << 'EOL'
+version: '3.8'
+ 
+services:
+  prometheus:
+	image: prom/prometheus
+	volumes:
+  	  ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+	command:
+  	  '  config.file=	'
+	ports:
+  	  "9090:9090"
+	deploy:
+  	placement:
+    	constraints:
+      	  node.role == manager
+	networks:
+  	  monitoring
+  	  dockercoins net
+ 
+  grafana:
+	image: grafana/grafana
+	volumes:
+  	  grafana storage:/var/lib/grafana
+	ports:
+  	  "3000:3000"
+	environment:
+  	  GF_SECURITY_ADMIN_USER=admin
+  	  GF_SECURITY_ADMIN_PASSWORD=admin
+	deploy:
+  	placement:
+    	constraints:
+      	  node.role == manager
+	networks:
+  	  monitoring
+ 
+  influxdb:
+	image: influxdb:1.8
+	volumes:
+  	  influxdb storage:/var/lib/influxdb
+	ports:
+  	  "8086:8086"
+	environment:
+  	  INFLUXDB_DB=prometheus
+  	  INFLUXDB_ADMIN_USER=admin
+  	  INFLUXDB_ADMIN_PASSWORD=admin
+	deploy:
+  	placement:
+    	constraints:
+      	  node.role == manager
+	networks:
+  	  monitoring
+ 
+  node exporter:
+	image: prom/node exporter
+	volumes:
+  	  /proc:/host/proc:ro
+  	  /sys:/host/sys:ro
+  	  /:/rootfs:ro
+	command:
+  	  '  path.procfs=/host/proc'
+  	  '  path.sysfs=/host/sys'
+  	  '  collector.filesystem.ignored mount points=^/(sys|proc|dev|host|etc)($$|/)'
+	ports:
+  	  "9100:9100"
+	deploy:
+  	mode: global
+	networks:
+  	  monitoring
+ 
+  cadvisor:
+	image: gcr.io/cadvisor/cadvisor
+	volumes:
+  	  /:/rootfs:ro
+  	  /var/run:/var/run:ro
+  	  /sys:/sys:ro
+  	  /var/lib/docker/:/var/lib/docker:ro
+	ports:
+  	  "8080:8080"
+	deploy:
+  	mode: global
+	networks:
+  	  monitoring
+ 
+networks:
+  monitoring:
+	driver: overlay
+  dockercoins net:
+	external: true
+	name: mynet
+ 
+volumes:
+  grafana storage:
+  influxdb storage:
+EOL
+ Tạo cấu hình cho Prometheus:
+ mkdir  p d:\Bigdata\CK\doanck\orchestration workshop mrnam\monitoring\prometheus
+ 
+cat > d:\Bigdata\CK\doanck\orchestration workshop mrnam\monitoring\prometheus\prometheus.yml << 'EOL'
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+ 
+scrape_configs:
+    job_name: 'prometheus'
+	static_configs:
+  	  targets: ['localhost:9090']
+ 
+    job_name: 'cadvisor'
+	static_configs:
+  	  targets: ['cadvisor:8080']
+ 
+    job_name: 'node exporter'
+	static_configs:
+  	  targets: ['node exporter:9100']
+ 
+    job_name: 'dockercoins'
+	static_configs:
+  	  targets: ['rng:80', 'hasher:80', 'webui:80', 'worker:80']
+ 
+remote_write:
+    url: "http://influxdb:8086/api/v1/prom/write?db=prometheus"
+ 
+remote_read:
+    url: "http://influxdb:8086/api/v1/prom/read?db=prometheus"
+EOL
+ 2.3. Thêm ELK Stack cho phân tích log
+mkdir  p d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk
+ 
+cat > d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\docker compose.yml << 'EOL'
+version: '3.8'
+ 
+services:
+  elasticsearch:
+	image: docker.elastic.co/elasticsearch/elasticsearch:7.14.0
+	volumes:
+  	  ./elasticsearch/config/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml
+  	  ./elasticsearch/data:/usr/share/elasticsearch/data
+	ports:
+  	  "9200:9200"
+  	  "9300:9300"
+	environment:
+  	ES_JAVA_OPTS: " Xmx512m  Xms512m"
+      ELASTIC_PASSWORD: changeme
+  	discovery.type: single node
+	deploy:
+  	placement:
+    	constraints:
+      	  node.role == manager
+	networks:
+  	  elk
+  	  dockercoins net
+ 
+  logstash:
+	image: docker.elastic.co/logstash/logstash:7.14.0
+	volumes:
+  	  ./logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml
+  	  ./logstash/pipeline:/usr/share/logstash/pipeline
+	ports:
+  	  "5044:5044"
+  	  "5000:5000/tcp"
+  	  "5000:5000/udp"
+  	  "9600:9600"
+	environment:
+  	LS_JAVA_OPTS: " Xmx256m  Xms256m"
+	deploy:
+  	placement:
+    	constraints:
+      	  node.role == manager
+	networks:
+  	  elk
+	depends_on:
+  	  elasticsearch
+ 
+  kibana:
+	image: docker.elastic.co/kibana/kibana:7.14.0
+	volumes:
+  	  ./kibana/config/kibana.yml:/usr/share/kibana/config/kibana.yml
+	ports:
+  	  "5601:5601"
+	deploy:
+  	placement:
+    	constraints:
+      	  node.role == manager
+	networks:
+  	  elk
+	depends_on:
+  	  elasticsearch
+ 
+  filebeat:
+	image: docker.elastic.co/beats/filebeat:7.14.0
+	user: root
+	volumes:
+  	  /var/lib/docker/containers:/var/lib/docker/containers:ro
+  	  /var/run/docker.sock:/var/run/docker.sock:ro
+  	  ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+	deploy:
+  	mode: global
+	networks:
+  	  elk
+  	  dockercoins net
+ 
+networks:
+  elk:
+	driver: overlay
+  dockercoins net:
+	external: true
+	name: mynet
+EOL
+ Tạo thư mục và cấu hình cho Elasticsearch, Logstash và Kibana:
+ mkdir  p d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\elasticsearch\config
+mkdir  p d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\logstash\config
+mkdir  p d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\logstash\pipeline
+mkdir  p d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\kibana\config
+mkdir  p d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\filebeat
+ Cấu hình Elasticsearch:
+ cat > d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\elasticsearch\config\elasticsearch.yml << 'EOL'
+cluster.name: "docker cluster"
+network.host: 0.0.0.0
+discovery.type: single node
+EOL
+ Cấu hình Logstash:
+ cat > d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\logstash\config\logstash.yml << 'EOL'
+http.host: "0.0.0.0"
+EOL
+ 
+cat > d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\logstash\pipeline\logstash.conf << 'EOL'
+input {
+  beats {
+	port => 5044
+  }
+}
+ 
+filter {
+  if [container][name] {
+	mutate {
+  	add_field => { "service" => "%{[container][name]}" }
+	}
+  }
+}
+ 
+output {
+  elasticsearch {
+	hosts => "elasticsearch:9200"
+	index => "%{[@metadata][beat]} %{[@metadata][version]} %{+YYYY.MM.dd}"
+  }
+}
+EOL
+ Cấu hình Kibana:
+ cat > d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\kibana\config\kibana.yml << 'EOL'
+server.name: kibana
+server.host: "0.0.0.0"
+elasticsearch.hosts: [ "http://elasticsearch:9200" ]
+EOL
+ Cấu hình Filebeat:
+cat > d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk\filebeat\filebeat.yml << 'EOL'
+filebeat.inputs:
+  type: container
+  paths:
+	  /var/lib/docker/containers/*/*.log
+  processors:
+	  add_docker_metadata:
+    	host: "unix:///var/run/docker.sock"
+ 
+processors:
+    add_host_metadata:
+      when.not.contains.tags: forwarded
+    add_cloud_metadata: ~
+    add_docker_metadata: ~
+    add_kubernetes_metadata: ~
+ 
+output.logstash:
+  hosts: ["logstash:5044"]
+ 
+logging.level: info
+logging.to_files: false
+EOL
+ 3. Hướng dẫn triển khai
+3.1. Khởi tạo Docker Swarm
+# Trên máy chủ Manager
+docker swarm init   advertise addr <IP_ADDRESS>
+ 
+# Lấy token để thêm các worker nodes
+docker swarm join token worker
+ 
+# Trên các worker nodes
+docker swarm join   token <TOKEN> <MANAGER_IP>:2377
+ 3.2. Triển khai ứng dụng dockercoins
+# Trên máy chủ Manager
+cd d:\Bigdata\CK\doanck\orchestration workshop mrnam\dockercoins
+docker stack deploy  c docker compose swarm.yml dockercoins
+ 3.3. Triển khai hệ thống giám sát
+# Trên máy chủ Manager
+cd d:\Bigdata\CK\doanck\orchestration workshop mrnam\monitoring
+docker stack deploy  c docker compose.yml monitoring
+ 3.4. Triển khai ELK Stack
+# Trên máy chủ Manager
+cd d:\Bigdata\CK\doanck\orchestration workshop mrnam\elk
+docker stack deploy  c docker compose.yml elk
+ 4. Tối ưu hóa và giám sát
+4.1. Thiết lập Grafana Dashboards
+Truy cập Grafana tại http://<MANAGER_IP>:3000 (Đăng nhập: admin/admin)
+Thêm Prometheus làm data source:
+URL: http://prometheus:9090
+Import Dashboard cho Docker (ID: 893, 1860)
+4.2. Phân tích log với Kibana
+Truy cập Kibana tại http://<MANAGER_IP>:5601
+Thiết lập index pattern: filebeat *
+Tạo visualizations và dashboards cho dockercoins
+4.3. Scale dịch vụ
+# Tăng số lượng worker để tăng hiệu suất
+docker service scale dockercoins_worker=10
+ 
+# Tăng số lượng rng để giảm bottleneck
+docker service scale dockercoins_rng=5
+
+
+
+

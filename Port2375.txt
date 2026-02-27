@@ -1,0 +1,31 @@
+sudo vim /lib/systemd/system/docker.service
+
+==========================================
+Chỉnh sửa lại file cấu hình docker.service
+==========================================
+#ExecStart=/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock
+ExecStart=/usr/bin/dockerd -H fd:// -H tcp://0.0.0.0:2375
+
+====================
+Khỏi động lại docker
+====================
+sudo systemctl daemon-reload
+sudo systemctl restart docker
+
+==============
+Kiểm tra port
+=============
+ss -tlnp | grep 2375
+
+=========================
+Kiểm tra dịch vụ vs 1 node
+bất kì từ manager 
+==========================
+sudo docker -H <IP>:2375 stats
+VD vs may wps2: sudo docker -H 192.168.10.102:2375 stats
+
+=======================
+Link documents
+=======================
+
+https://docs.docker.com/engine/daemon/remote-access/
